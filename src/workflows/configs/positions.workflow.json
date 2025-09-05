@@ -1,0 +1,228 @@
+{
+  "id": "positions-workflow",
+  "name": "Safe Positions Workflow",
+  "description": "Retrieves and transforms Safe position data without aggregation",
+  "version": "1.0.0",
+  "input": {
+    "parameters": [
+      {
+        "name": "chainId",
+        "type": "string",
+        "required": true
+      },
+      {
+        "name": "safeAddress",
+        "type": "string", 
+        "required": true
+      },
+      {
+        "name": "fiatCode",
+        "type": "string",
+        "required": true
+      }
+    ]
+  },
+  "output": {
+    "schema": "ProtocolsSchema"
+  },
+  "nodes": [
+    {
+      "id": "chain-lookup",
+      "type": "datasource",
+      "name": "Get Chain Information",
+      "config": {
+        "provider": "safe-api",
+        "endpoint": "https://safe-client.safe.global/v1/chains/{chainId}",
+        "method": "GET",
+        "params": {
+          "dynamic": {
+            "chainId": "params.chainId"
+          }
+        }
+      },
+      "cache": {
+        "enabled": true,
+        "ttl": 3600,
+        "key": "chain:${params.chainId}",
+        "strategy": "cache-first"
+      }
+    },
+    {
+      "id": "zerion-positions",
+      "type": "datasource",
+      "name": "Get Zerion Positions",
+      "config": {
+        "provider": "zerion",
+        "endpoint": "https://api.zerion.io/v1/wallets/{safeAddress}/positions",
+        "method": "GET",
+        "headers": {
+          "Authorization": "Basic ${ZERION_API_KEY}"
+        },
+        "params": {
+          "static": {
+            "filter[positions]": "only_complex",
+            "sort": "value"
+          },
+          "dynamic": {
+            "safeAddress": "params.safeAddress",
+            "currency": "params.fiatCode"
+          }
+        }
+      },
+      "cache": {
+        "enabled": true,
+        "ttl": 300,
+        "key": "zerion:positions:${params.chainId}:${params.safeAddress}:${params.fiatCode}",
+        "strategy": "cache-first"
+      }
+    },
+    {
+      "id": "filter-displayable",
+      "type": "filter",
+      "name": "Filter Displayable Positions",
+      "config": {
+        "conditions": [
+          {
+            "field": "attributes.flags.displayable", 
+            "operator": "eq",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "transform-positions",
+      "type": "transform",
+      "name": "Transform to Domain Format",
+      "config": {
+        "operations": [
+          {
+            "type": "map",
+            "config": {
+              "mapping": {
+                "tokenInfo": {
+                  "type": {
+                    "field": "attributes.fungible_info.implementations[0].address",
+                    "transform": {
+                      "type": "conditional",
+                      "condition": "value === null",
+                      "then": "NATIVE_TOKEN",
+                      "else": "ERC20"
+                    }
+                  },
+                  "address": {
+                    "field": "attributes.fungible_info.implementations[0].address",
+                    "transform": {
+                      "type": "default",
+                      "value": "0x0000000000000000000000000000000000000000"
+                    }
+                  },
+                  "decimals": "attributes.quantity.decimals",
+                  "symbol": "attributes.fungible_info.symbol",
+                  "name": "attributes.fungible_info.name", 
+                  "logoUri": "attributes.fungible_info.icon.url"
+                },
+                "balance": "attributes.quantity.int",
+                "fiatBalance": {
+                  "field": "attributes.value",
+                  "transform": {
+                    "type": "string"
+                  }
+                },
+                "fiatBalance24hChange": "attributes.changes.percent_1d",
+                "fiatConversion": {
+                  "field": "attributes.price",
+                  "transform": {
+                    "type": "string"
+                  }
+                },
+                "protocol": "attributes.protocol",
+                "name": "attributes.name",
+                "position_type": "attributes.position_type",
+                "application_metadata": "attributes.application_metadata"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "group-by-protocol",
+      "type": "transform",
+      "name": "Group Positions by Protocol",
+      "config": {
+        "operations": [
+          {
+            "type": "group",
+            "config": {
+              "key": "protocol"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "process-protocols",
+      "type": "transform", 
+      "name": "Process Each Protocol",
+      "config": {
+        "operations": [
+          {
+            "type": "map",
+            "config": {
+              "mapping": {
+                "protocol": "protocol",
+                "protocol_metadata": "positions[0].application_metadata",
+                "fiatTotal": {
+                  "field": "positions",
+                  "transform": {
+                    "type": "sum-fiat-with-loans",
+                    "field": "fiatBalance", 
+                    "loanField": "position_type",
+                    "loanValue": "loan"
+                  }
+                },
+                "items": {
+                  "field": "positions",
+                  "transform": {
+                    "type": "group-by-name-no-aggregation"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "connections": [
+    {
+      "from": "chain-lookup",
+      "to": "zerion-positions"
+    },
+    {
+      "from": "zerion-positions",
+      "to": "filter-displayable"
+    },
+    {
+      "from": "filter-displayable",
+      "to": "transform-positions"
+    },
+    {
+      "from": "transform-positions", 
+      "to": "group-by-protocol"
+    },
+    {
+      "from": "group-by-protocol",
+      "to": "process-protocols"
+    }
+  ],
+  "entryPoint": "chain-lookup",
+  "exitPoints": ["process-protocols"],
+  "config": {
+    "timeout": 30000,
+    "parallel": false,
+    "errorHandling": "fail-fast",
+    "metrics": true
+  }
+}

@@ -1,0 +1,25 @@
+[
+  {
+    "path": "/v1/chains/:chainId/safes/:safeAddress/positions/:fiatCode",
+    "method": "GET",
+    "workflowId": "positions-workflow",
+    "validation": {
+      "params": {
+        "chainId": "string",
+        "safeAddress": "string",
+        "fiatCode": "string"
+      }
+    },
+    "cache": {
+      "enabled": true,
+      "ttl": 300,
+      "key": "positions:${params.chainId}:${params.safeAddress}:${params.fiatCode}",
+      "headers": ["cache-control"]
+    },
+    "rateLimit": {
+      "max": 50,
+      "window": 60,
+      "keyGenerator": "ip"
+    }
+  }
+]

@@ -1,0 +1,343 @@
+{
+  "id": "balances-workflow",
+  "name": "Safe Balances Workflow",
+  "description": "Retrieves and transforms Safe balance data from external providers",
+  "version": "1.0.0",
+  "input": {
+    "parameters": [
+      {
+        "name": "chainId",
+        "type": "string",
+        "required": true
+      },
+      {
+        "name": "safeAddress", 
+        "type": "string",
+        "required": true
+      },
+      {
+        "name": "fiatCode",
+        "type": "string",
+        "required": true
+      },
+      {
+        "name": "trusted",
+        "type": "boolean",
+        "required": false,
+        "default": false
+      },
+      {
+        "name": "excludeSpam",
+        "type": "boolean", 
+        "required": false,
+        "default": true
+      }
+    ]
+  },
+  "output": {
+    "schema": "BalancesSchema"
+  },
+  "nodes": [
+    {
+      "id": "chain-lookup",
+      "type": "datasource",
+      "name": "Get Chain Information",
+      "config": {
+        "provider": "safe-api",
+        "endpoint": "https://safe-client.safe.global/v1/chains/{chainId}",
+        "method": "GET",
+        "params": {
+          "dynamic": {
+            "chainId": "params.chainId"
+          }
+        },
+        "timeout": 10000,
+        "retries": 2
+      },
+      "cache": {
+        "enabled": true,
+        "ttl": 3600,
+        "key": "chain:${params.chainId}",
+        "strategy": "cache-first"
+      }
+    },
+    {
+      "id": "provider-selection",
+      "type": "conditional",
+      "name": "Select Balance Provider",
+      "config": {
+        "condition": {
+          "field": "input.chainId",
+          "operator": "in",
+          "value": ["1", "137", "100", "56", "42161", "10"]
+        },
+        "then": "zerion-balances",
+        "else": "safe-api-balances"
+      }
+    },
+    {
+      "id": "zerion-balances",
+      "type": "datasource", 
+      "name": "Get Zerion Balances",
+      "config": {
+        "provider": "zerion",
+        "endpoint": "https://api.zerion.io/v1/wallets/{safeAddress}/positions",
+        "method": "GET",
+        "headers": {
+          "Authorization": "Basic ${ZERION_API_KEY}"
+        },
+        "params": {
+          "static": {
+            "filter[positions]": "no_filter", 
+            "sort": "value"
+          },
+          "dynamic": {
+            "safeAddress": "params.safeAddress",
+            "currency": "params.fiatCode"
+          }
+        },
+        "timeout": 15000,
+        "retries": 3
+      },
+      "cache": {
+        "enabled": true,
+        "ttl": 300,
+        "key": "zerion:balances:${params.chainId}:${params.safeAddress}:${params.fiatCode}",
+        "strategy": "cache-first"
+      }
+    },
+    {
+      "id": "safe-api-balances",
+      "type": "datasource",
+      "name": "Get Safe API Balances", 
+      "config": {
+        "provider": "safe-api",
+        "endpoint": "https://safe-client.safe.global/v1/chains/{chainId}/safes/{safeAddress}/balances/{fiatCode}",
+        "method": "GET",
+        "params": {
+          "dynamic": {
+            "chainId": "params.chainId",
+            "safeAddress": "params.safeAddress", 
+            "fiatCode": "params.fiatCode"
+          }
+        },
+        "timeout": 15000,
+        "retries": 3
+      },
+      "cache": {
+        "enabled": true,
+        "ttl": 300,
+        "key": "safe-api:balances:${params.chainId}:${params.safeAddress}:${params.fiatCode}",
+        "strategy": "cache-first"
+      }
+    },
+    {
+      "id": "merge-provider-data",
+      "type": "merge",
+      "name": "Merge Provider Responses",
+      "config": {
+        "strategy": "object-merge",
+        "keys": ["zerion-balances", "safe-api-balances"]
+      }
+    },
+    {
+      "id": "transform-balances",
+      "type": "transform",
+      "name": "Transform to Standard Format",
+      "config": {
+        "operations": [
+          {
+            "type": "map",
+            "config": {
+              "mapping": {
+                "tokenInfo": {
+                  "type": {
+                    "field": "tokenAddress",
+                    "transform": {
+                      "type": "conditional",
+                      "condition": "value === null",
+                      "then": "NATIVE_TOKEN",
+                      "else": "ERC20"
+                    }
+                  },
+                  "address": {
+                    "field": "tokenAddress",
+                    "transform": {
+                      "type": "default", 
+                      "value": "0x0000000000000000000000000000000000000000"
+                    }
+                  },
+                  "decimals": "token.decimals",
+                  "symbol": "token.symbol",
+                  "name": "token.name",
+                  "logoUri": "token.logoUri"
+                },
+                "balance": "balance",
+                "fiatBalance": {
+                  "field": "fiatBalance",
+                  "transform": {
+                    "type": "default",
+                    "value": "0"
+                  }
+                },
+                "fiatBalance24hChange": "fiatBalance24hChange",
+                "fiatConversion": {
+                  "field": "fiatConversion",
+                  "transform": {
+                    "type": "default",
+                    "value": "0"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "filter-spam",
+      "type": "filter", 
+      "name": "Filter Spam Tokens",
+      "config": {
+        "conditions": [
+          {
+            "field": "params.excludeSpam",
+            "operator": "eq",
+            "value": false
+          },
+          {
+            "field": "token.trusted",
+            "operator": "eq", 
+            "value": true
+          }
+        ],
+        "logic": "or"
+      }
+    },
+    {
+      "id": "filter-trusted",
+      "type": "filter",
+      "name": "Filter Trusted Tokens Only",
+      "config": {
+        "conditions": [
+          {
+            "field": "params.trusted",
+            "operator": "eq",
+            "value": false
+          },
+          {
+            "field": "token.trusted",
+            "operator": "eq",
+            "value": true
+          }
+        ],
+        "logic": "or"
+      }
+    },
+    {
+      "id": "calculate-totals",
+      "type": "aggregate",
+      "name": "Calculate Fiat Totals", 
+      "config": {
+        "strategy": "sum",
+        "fields": ["fiatBalance"]
+      }
+    },
+    {
+      "id": "sort-balances",
+      "type": "transform",
+      "name": "Sort by Fiat Balance",
+      "config": {
+        "operations": [
+          {
+            "type": "sort",
+            "config": {
+              "fields": "fiatBalance",
+              "orders": "desc"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "format-response", 
+      "type": "transform",
+      "name": "Format Final Response",
+      "config": {
+        "operations": [
+          {
+            "type": "map",
+            "config": {
+              "mapping": {
+                "fiatTotal": {
+                  "field": "totals.fiatBalance",
+                  "transform": {
+                    "type": "format",
+                    "decimals": 2
+                  }
+                },
+                "items": "balances"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "connections": [
+    {
+      "from": "chain-lookup",
+      "to": "provider-selection"
+    },
+    {
+      "from": "provider-selection", 
+      "to": "zerion-balances",
+      "port": "then"
+    },
+    {
+      "from": "provider-selection",
+      "to": "safe-api-balances", 
+      "port": "else"
+    },
+    {
+      "from": "zerion-balances",
+      "to": "merge-provider-data"
+    },
+    {
+      "from": "safe-api-balances",
+      "to": "merge-provider-data"
+    },
+    {
+      "from": "merge-provider-data",
+      "to": "transform-balances"
+    },
+    {
+      "from": "transform-balances",
+      "to": "filter-spam"
+    },
+    {
+      "from": "filter-spam",
+      "to": "filter-trusted"
+    },
+    {
+      "from": "filter-trusted",
+      "to": "calculate-totals"
+    },
+    {
+      "from": "calculate-totals",
+      "to": "sort-balances"
+    },
+    {
+      "from": "sort-balances",
+      "to": "format-response"
+    }
+  ],
+  "entryPoint": "chain-lookup",
+  "exitPoints": ["format-response"],
+  "config": {
+    "timeout": 30000,
+    "parallel": false,
+    "errorHandling": "fail-fast",
+    "metrics": true
+  }
+}

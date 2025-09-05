@@ -1,0 +1,39 @@
+[
+  {
+    "path": "/v1/chains/:chainId/safes/:safeAddress/balances/:fiatCode",
+    "method": "GET",
+    "workflowId": "balances-workflow",
+    "validation": {
+      "params": {
+        "chainId": "string",
+        "safeAddress": "string", 
+        "fiatCode": "string"
+      },
+      "query": {
+        "trusted": "boolean-optional",
+        "exclude_spam": "boolean-optional"
+      }
+    },
+    "cache": {
+      "enabled": true,
+      "ttl": 300,
+      "key": "balances:${params.chainId}:${params.safeAddress}:${params.fiatCode}:${query.trusted}:${query.exclude_spam}",
+      "headers": ["cache-control"]
+    },
+    "rateLimit": {
+      "max": 100,
+      "window": 60,
+      "keyGenerator": "ip"
+    }
+  },
+  {
+    "path": "/v1/balances/supported-fiat-codes",
+    "method": "GET", 
+    "workflowId": "supported-fiat-codes-workflow",
+    "cache": {
+      "enabled": true,
+      "ttl": 3600,
+      "headers": ["cache-control"]
+    }
+  }
+]
